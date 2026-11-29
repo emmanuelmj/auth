@@ -52,6 +52,7 @@ type StorageEngine interface {
 	/* Refresh Tokens */
 	InsertRefreshToken(ctx context.Context, token, userID string, expiresAt time.Time) error
 	GetRefreshToken(ctx context.Context, token string) (userID string, expiresAt time.Time, revoked bool, err error)
+	ConsumeRefreshToken(ctx context.Context, token string) (userID string, err error)
 	RevokeRefreshToken(ctx context.Context, token string) error
 	RevokeAllUserRefreshTokens(ctx context.Context, userID string) error
 	CleanupExpiredRefreshTokens(ctx context.Context) error
@@ -375,6 +376,23 @@ func (p *PostgresStorage) GetRefreshToken(ctx context.Context, token string) (st
 	var revoked bool
 	err := p.pool.QueryRow(ctx, "SELECT user_id, expires_at, revoked FROM refresh_tokens WHERE token = $1", token).Scan(&userID, &expiresAt, &revoked)
 	return userID, expiresAt.UTC(), revoked, err
+}
+
+/* ConsumeRefreshToken atomically revokes a valid, unexpired refresh token and returns its userID. */
+func (p *PostgresStorage) ConsumeRefreshToken(ctx context.Context, token string) (string, error) {
+	var userID string
+	err := p.pool.QueryRow(
+		ctx,
+		"UPDATE refresh_tokens SET revoked = true WHERE token = $1 AND revoked = false AND expires_at > NOW() RETURNING user_id",
+		token,
+	).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrRefreshTokenInvalid
+		}
+		return "", err
+	}
+	return userID, nil
 }
 
 /* RevokeRefreshToken revokes a refresh token. */

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -139,20 +140,40 @@ and issues a new one. This implements refresh token rotation, which
 limits the damage if a token is leaked.
 
 Returns the new token and the associated user ID.
+
+Fix: Once new tests are merged,
+add the concurrent usage test support for this function.
 */
 func (a *Auth) RotateRefreshToken(ctx context.Context, oldToken string) (newToken string, userID string, err error) {
-	/* Validate the existing token first */
-	userID, err = a.ValidateRefreshToken(ctx, oldToken)
+	if oldToken == "" {
+		return "", "", ErrEmptyInput
+	}
+	if a.storage == nil {
+		return "", "", ErrDatabaseUnavailable
+	}
+
+	userID, err = a.storage.ConsumeRefreshToken(ctx, oldToken)
 	if err != nil {
-		return "", "", err
+		if errors.Is(err, ErrRefreshTokenInvalid) {
+			_, expiresAt, revoked, getErr := a.storage.GetRefreshToken(ctx, oldToken)
+			if getErr != nil {
+				return "", "", ErrRefreshTokenInvalid
+			}
+			if revoked {
+				return "", "", ErrRefreshTokenRevoked
+			}
+			if time.Now().After(expiresAt) {
+				return "", "", ErrRefreshTokenExpired
+			}
+			return "", "", ErrRefreshTokenInvalid
+		}
+		return "", "", fmt.Errorf("%w: %v", ErrDatabaseUnavailable, err)
 	}
 
-	/* Revoke the old token */
-	if err := a.RevokeRefreshToken(ctx, oldToken); err != nil {
-		return "", "", fmt.Errorf("failed to revoke old token: %w", err)
+	if a.redisClient != nil {
+		a.redisClient.Del(ctx, "refresh:"+oldToken)
 	}
 
-	/* Issue a new one */
 	newToken, err = a.GenerateRefreshToken(ctx, userID)
 	if err != nil {
 		return "", "", err
