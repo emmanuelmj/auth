@@ -44,6 +44,7 @@ type StorageEngine interface {
 	/* OTP */
 	InsertOTP(ctx context.Context, email, code string, expiresAt time.Time) error
 	GetOTP(ctx context.Context, email string) (code string, expiresAt time.Time, err error)
+	ConsumeOTP(ctx context.Context, email, code string) (expiresAt time.Time, err error)
 	DeleteOTP(ctx context.Context, email string) error
 	ListActiveOTPs(ctx context.Context, limit, offset int) ([]string, error)
 	CleanupExpiredOTPs(ctx context.Context) error
@@ -309,6 +310,23 @@ func (p *PostgresStorage) GetOTP(ctx context.Context, email string) (string, tim
 		return "", time.Time{}, err
 	}
 	return code, expiresAt.UTC(), nil
+}
+
+/* ConsumeOTP atomically verifies and deletes a matching OTP row. */
+func (p *PostgresStorage) ConsumeOTP(ctx context.Context, email, code string) (time.Time, error) {
+	var expiresAt time.Time
+	err := p.pool.QueryRow(
+		ctx,
+		"DELETE FROM otps WHERE email = $1 AND code = $2 RETURNING expires_at",
+		email, code,
+	).Scan(&expiresAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, ErrOTPNotFound
+		}
+		return time.Time{}, err
+	}
+	return expiresAt.UTC(), nil
 }
 
 /* DeleteOTP deletes an OTP. */

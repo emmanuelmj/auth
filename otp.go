@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -105,6 +104,8 @@ func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
 /*
 VerifyOTP checks if the code is correct and not expired.
 If valid, it deletes the OTP to prevent reuse.
+Fix: Once the new tests are merged, we must add
+the concurrent usage tests in that.
 */
 func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error {
 	if _, err := mail.ParseAddress(userEmail); err != nil {
@@ -114,8 +115,12 @@ func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error
 		return ErrDatabaseUnavailable
 	}
 
-	/* Get the OTP */
-	storedHash, expiry, err := a.storage.GetOTP(ctx, userEmail)
+	inputHash, err := a.computeOTPHash(inputCode)
+	if err != nil {
+		return fmt.Errorf("error hashing the otp: %w", err)
+	}
+
+	expiry, err := a.storage.ConsumeOTP(ctx, userEmail, inputHash)
 	if err != nil {
 		if errors.Is(err, ErrOTPNotFound) {
 			return ErrInvalidOTP
@@ -123,20 +128,10 @@ func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error
 		return fmt.Errorf("%w: %v", ErrDatabaseUnavailable, err)
 	}
 
-	/* Hash the caller-supplied code and compare in constant time to prevent timing oracles. */
-	inputHash, err := a.computeOTPHash(inputCode)
-	if err != nil {
-		return fmt.Errorf("error hashing the otp: %w", err)
-	}
-	if subtle.ConstantTimeCompare([]byte(storedHash), []byte(inputHash)) != 1 {
-		return ErrInvalidOTP
-	}
 	if time.Now().After(expiry) {
 		return ErrOTPExpired
 	}
 
-	/* Valid! Delete it. */
-	_ = a.storage.DeleteOTP(ctx, userEmail)
 	return nil
 }
 
