@@ -4,6 +4,9 @@ import "context"
 
 /* CreateRole registers a new role in the system. */
 func (a *Auth) CreateRole(ctx context.Context, name string) error {
+	if name == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
@@ -17,6 +20,9 @@ func (a *Auth) CreateRole(ctx context.Context, name string) error {
 
 /* DeleteRole removes an existing role from the system. */
 func (a *Auth) DeleteRole(ctx context.Context, name string) error {
+	if name == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
