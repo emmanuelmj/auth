@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/mail"
 	"unicode"
+	"unicode/utf8"
 )
 
 /* generateSalt generates a cryptographic salt of the specified size. */
@@ -22,7 +23,7 @@ func generateSalt(size int) (string, error) {
 
 /* validatePassword checks if a password meets the configured PasswordPolicy. */
 func (a *Auth) validatePassword(password string) error {
-	if len(password) < a.passwordPolicy.MinLength {
+	if utf8.RuneCountInString(password) < a.passwordPolicy.MinLength {
 		return fmt.Errorf("password must be at least %d characters", a.passwordPolicy.MinLength)
 	}
 	if len(password) > a.passwordPolicy.MaxLength {
@@ -203,6 +204,9 @@ type User struct {
 
 /* ListUsers returns a paginated list of users. */
 func (a *Auth) ListUsers(ctx context.Context, limit, offset int) ([]User, error) {
+	if limit <= 0 || offset < 0 {
+		return nil, ErrInvalidInput
+	}
 	if a.storage == nil {
 		return nil, ErrDatabaseUnavailable
 	}

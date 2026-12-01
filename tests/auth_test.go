@@ -80,4 +80,4 @@ func TestRefreshTokenEmptyInputs(t *testing.T) {
 	}
 }
 
-// fix: add this in the new test series: test invalid OTP lengths in WithOTP and MinLength > MaxLength in WithPasswordPolicy
+// fix: add this in the new test series: test invalid OTP lengths in WithOTP, MinLength > MaxLength in WithPasswordPolicy, WithRefreshToken length < 16, ListUsers/ListActiveOTPs bounds, rune MinLength, and Close waiting for background cleanup

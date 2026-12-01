@@ -44,6 +44,7 @@ type Auth struct {
 	refreshTokenLength int
 	otpEnabled         bool
 	cancel             context.CancelFunc
+	bgWG               sync.WaitGroup
 	oauthConfig        *oauth2.Config
 	redisClient        *redis.Client
 	requestGroup       singleflight.Group
@@ -87,6 +88,9 @@ func WithRefreshToken(expiry time.Duration, length int) Option {
 	return func(a *Auth) error {
 		if expiry <= 0 {
 			return ErrInvalidInput
+		}
+		if length > 0 && length < 16 {
+			return fmt.Errorf("%w: refresh token length must be at least 16 bytes", ErrInvalidInput)
 		}
 		a.refreshTokenExpiry = expiry
 		if length <= 0 {
@@ -283,9 +287,9 @@ func New(ctx context.Context, opts ...Option) (*Auth, error) {
 		}
 	}
 
-	/* Start background OTP cleanup if storage and OTP are configured. */
-	if a.storage != nil && a.otpEnabled {
-		a.startOTPCleanup(ctx)
+	/* Start background cleanup for expired OTPs and refresh tokens if storage is configured. */
+	if a.storage != nil {
+		a.startBackgroundCleanup(ctx)
 	}
 
 	return a, nil
@@ -294,6 +298,7 @@ func New(ctx context.Context, opts ...Option) (*Auth, error) {
 /* Close cancels the internal context, closes any connections, and securely wipes secrets from memory. */
 func (a *Auth) Close() {
 	a.cancel()
+	a.bgWG.Wait()
 
 	if a.storage != nil {
 		a.storage.Close()
