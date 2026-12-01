@@ -321,3 +321,4 @@ func TestSMTPMockFullOTPFlow(t *testing.T) {
 }
 
 // fix: add this in the new test series: test CRLF rejection in email.Send and DB cleanup when SendEmail fails
+// fix: add this in the new test series: verify failed SendEmail only deletes the matching OTP hash via ConsumeOTP and leaves a newer concurrent OTP intact

@@ -98,7 +98,7 @@ func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
 	smtpRecipient := strings.Trim((&mail.Address{Address: addr.Address}).String(), "<>")
 	err = a.emailSender.SendEmail(ctx, smtpRecipient, subject, body)
 	if err != nil {
-		_ = a.storage.DeleteOTP(ctx, addr.Address)
+		_, _ = a.storage.ConsumeOTP(ctx, addr.Address, hashedCode)
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 
