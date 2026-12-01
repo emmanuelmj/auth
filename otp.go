@@ -55,7 +55,8 @@ SendOTP generates an OTP, saves it to the DB (upsert), and emails it.
 Usage: auth.SendOTP("user@example.com")
 */
 func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
-	if _, err := mail.ParseAddress(userEmail); err != nil {
+	addr, err := mail.ParseAddress(userEmail)
+	if err != nil {
 		return ErrInvalidEmail
 	}
 	if a.storage == nil {
@@ -84,17 +85,18 @@ func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
 	}
 
 	/* 4. Upsert into DB */
-	if err := a.storage.InsertOTP(ctx, userEmail, hashedCode, expiry); err != nil {
+	if err := a.storage.InsertOTP(ctx, addr.Address, hashedCode, expiry); err != nil {
 		return fmt.Errorf("db error saving OTP: %w", err)
 	}
 
-	/* 4. Send Email */
+	/* 5. Send Email */
 	subject := "Your Verification Code"
 	/* Format to '5 minutes' instead of '5m0s' */
 	minutes := int(a.otpExpiry.Minutes())
 	body := fmt.Sprintf("Your OTP is: %s\n\nValid for %d minutes.", code, minutes)
-	err = a.emailSender.SendEmail(ctx, userEmail, subject, body)
+	err = a.emailSender.SendEmail(ctx, addr.Address, subject, body)
 	if err != nil {
+		_ = a.storage.DeleteOTP(ctx, addr.Address)
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 
@@ -108,7 +110,8 @@ Fix: Once the new tests are merged, we must add
 the concurrent usage tests in that.
 */
 func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error {
-	if _, err := mail.ParseAddress(userEmail); err != nil {
+	addr, err := mail.ParseAddress(userEmail)
+	if err != nil {
 		return ErrInvalidEmail
 	}
 	if a.storage == nil {
@@ -120,7 +123,7 @@ func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error
 		return fmt.Errorf("error hashing the otp: %w", err)
 	}
 
-	expiry, err := a.storage.ConsumeOTP(ctx, userEmail, inputHash)
+	expiry, err := a.storage.ConsumeOTP(ctx, addr.Address, inputHash)
 	if err != nil {
 		if errors.Is(err, ErrOTPNotFound) {
 			return ErrInvalidOTP
@@ -167,14 +170,15 @@ func (a *Auth) startOTPCleanup(ctx context.Context) {
 }
 
 func (a *Auth) OTPExists(ctx context.Context, userEmail string) (bool, error) {
-	if _, err := mail.ParseAddress(userEmail); err != nil {
+	addr, err := mail.ParseAddress(userEmail)
+	if err != nil {
 		return false, ErrInvalidEmail
 	}
 	if a.storage == nil {
 		return false, ErrDatabaseUnavailable
 	}
 
-	_, expiry, err := a.storage.GetOTP(ctx, userEmail)
+	_, expiry, err := a.storage.GetOTP(ctx, addr.Address)
 	if err != nil {
 		if errors.Is(err, ErrOTPNotFound) {
 			return false, nil
