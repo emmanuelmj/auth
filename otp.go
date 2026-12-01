@@ -96,7 +96,7 @@ func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
 	body := fmt.Sprintf("Your OTP is: %s\n\nValid for %d minutes.", code, minutes)
 	err = a.emailSender.SendEmail(ctx, addr.Address, subject, body)
 	if err != nil {
-		_ = a.storage.DeleteOTP(ctx, addr.Address)
+		_, _ = a.storage.ConsumeOTP(ctx, addr.Address, hashedCode)
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 
