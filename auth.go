@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/GCET-Open-Source-Foundation/auth/email"
@@ -30,6 +31,7 @@ type PasswordPolicy struct {
 /* cryptographic parameters, and caching clients. It is safe for concurrent use. */
 type Auth struct {
 	storage            StorageEngine
+	argonMu            sync.RWMutex
 	argonParams        ArgonParameters
 	pepper             []byte
 	jwtSecret          []byte
@@ -105,6 +107,9 @@ func WithOTP(length int, otpPepper []byte, expiry time.Duration) Option {
 	return func(a *Auth) error {
 		if length <= 0 {
 			length = 6
+		}
+		if length < 4 || length > 10 {
+			return fmt.Errorf("%w: otp length must be between 4 and 10", ErrInvalidInput)
 		}
 		if expiry <= 0 {
 			expiry = 5 * time.Minute
@@ -222,6 +227,9 @@ func WithPasswordPolicy(policy PasswordPolicy) Option {
 		if policy.MaxLength <= 0 {
 			policy.MaxLength = 72
 		}
+		if policy.MinLength > policy.MaxLength {
+			return fmt.Errorf("%w: min length cannot exceed max length", ErrInvalidInput)
+		}
 		a.passwordPolicy = policy
 		return nil
 	}
@@ -297,6 +305,9 @@ func (a *Auth) Close() {
 	/* Securely zero out memory for secrets */
 	for i := range a.pepper {
 		a.pepper[i] = 0
+	}
+	for i := range a.otpPepper {
+		a.otpPepper[i] = 0
 	}
 	for i := range a.jwtSecret {
 		a.jwtSecret[i] = 0
