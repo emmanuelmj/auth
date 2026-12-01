@@ -366,3 +366,5 @@ func TestRedisRateLimiterExpiry(t *testing.T) {
 		t.Errorf("expected request to be allowed after window expiry, got: %v", err)
 	}
 }
+
+// fix: add this in the new test series: test SCRIPT FLUSH recovery on RedisRateLimiter, sub-millisecond window rejection, and empty-key handling in Remaining/Reset
