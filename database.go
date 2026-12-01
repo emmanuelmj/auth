@@ -375,7 +375,13 @@ func (p *PostgresStorage) GetRefreshToken(ctx context.Context, token string) (st
 	var expiresAt time.Time
 	var revoked bool
 	err := p.pool.QueryRow(ctx, "SELECT user_id, expires_at, revoked FROM refresh_tokens WHERE token = $1", token).Scan(&userID, &expiresAt, &revoked)
-	return userID, expiresAt.UTC(), revoked, err
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", time.Time{}, false, ErrRefreshTokenInvalid
+		}
+		return "", time.Time{}, false, err
+	}
+	return userID, expiresAt.UTC(), revoked, nil
 }
 
 /* ConsumeRefreshToken atomically revokes a valid, unexpired refresh token and returns its userID. */

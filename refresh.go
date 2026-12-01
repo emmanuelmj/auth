@@ -144,7 +144,10 @@ func (a *Auth) ValidateRefreshToken(ctx context.Context, token string) (string, 
 		startedAt := strconv.FormatInt(time.Now().UnixNano(), 10)
 		userID, expiresAt, revoked, err := a.storage.GetRefreshToken(dbCtx, token)
 		if err != nil {
-			return "", ErrRefreshTokenInvalid
+			if errors.Is(err, ErrRefreshTokenInvalid) {
+				return "", ErrRefreshTokenInvalid
+			}
+			return "", fmt.Errorf("%w: %v", ErrDatabaseUnavailable, err)
 		}
 
 		if revoked {
@@ -204,7 +207,10 @@ func (a *Auth) RotateRefreshToken(ctx context.Context, oldToken string) (newToke
 		if errors.Is(err, ErrRefreshTokenInvalid) {
 			_, expiresAt, revoked, getErr := a.storage.GetRefreshToken(ctx, oldToken)
 			if getErr != nil {
-				return "", "", ErrRefreshTokenInvalid
+				if errors.Is(getErr, ErrRefreshTokenInvalid) {
+					return "", "", ErrRefreshTokenInvalid
+				}
+				return "", "", fmt.Errorf("%w: %v", ErrDatabaseUnavailable, getErr)
 			}
 			if revoked {
 				return "", "", ErrRefreshTokenRevoked
