@@ -159,6 +159,10 @@ func (a *Auth) DeleteUser(ctx context.Context, username string) error {
 		return fmt.Errorf("%w: database error while deleting user: %v", ErrDatabaseUnavailable, err)
 	}
 
+	if err := a.invalidateUserRefreshTokensCache(ctx, username); err != nil {
+		return err
+	}
+
 	return nil
 }
 
