@@ -219,7 +219,7 @@ func (p *PostgresStorage) GetUserHashAndSalt(ctx context.Context, username strin
 
 /* ListUsers retrieves a list of users. */
 func (p *PostgresStorage) ListUsers(ctx context.Context, limit, offset int) ([]User, error) {
-	rows, err := p.pool.Query(ctx, "SELECT user_id FROM users LIMIT $1 OFFSET $2", limit, offset)
+	rows, err := p.pool.Query(ctx, "SELECT user_id FROM users ORDER BY user_id LIMIT $1 OFFSET $2", limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +338,7 @@ func (p *PostgresStorage) DeleteOTP(ctx context.Context, email string) error {
 
 /* ListActiveOTPs returns a list of unexpired OTPs. */
 func (p *PostgresStorage) ListActiveOTPs(ctx context.Context, limit, offset int) ([]string, error) {
-	rows, err := p.pool.Query(ctx, "SELECT email FROM otps WHERE expires_at > NOW() LIMIT $1 OFFSET $2", limit, offset)
+	rows, err := p.pool.Query(ctx, "SELECT email FROM otps WHERE expires_at > NOW() ORDER BY email LIMIT $1 OFFSET $2", limit, offset)
 	if err != nil {
 		return nil, err
 	}

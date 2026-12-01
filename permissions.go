@@ -4,6 +4,9 @@ import "context"
 
 /* CreatePermissions assigns a role to a user within a specific space. */
 func (a *Auth) CreatePermissions(ctx context.Context, username, spaceName, role string) error {
+	if username == "" || spaceName == "" || role == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
@@ -17,6 +20,9 @@ func (a *Auth) CreatePermissions(ctx context.Context, username, spaceName, role 
 
 /* CheckPermissions verifies if a user has a specific role within a space. */
 func (a *Auth) CheckPermissions(ctx context.Context, username, spaceName, role string) error {
+	if username == "" || spaceName == "" || role == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
@@ -35,6 +41,9 @@ func (a *Auth) CheckPermissions(ctx context.Context, username, spaceName, role s
 
 /* DeletePermission removes a specific role assignment from a user in a space. */
 func (a *Auth) DeletePermission(ctx context.Context, username, spaceName, role string) error {
+	if username == "" || spaceName == "" || role == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
