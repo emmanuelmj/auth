@@ -58,6 +58,9 @@ func (a *Auth) validatePassword(password string) error {
 
 /* LoginUser attempts to log a user in using their username and password. */
 func (a *Auth) LoginUser(ctx context.Context, username, password string) error {
+	if username == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrDatabaseUnavailable
 	}
@@ -65,6 +68,7 @@ func (a *Auth) LoginUser(ctx context.Context, username, password string) error {
 	storedHash, storedSalt, err := a.storage.GetUserHashAndSalt(ctx, username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
+			_, _ = a.HashPassword(password, "dummy_salt_16_bytes!")
 			return ErrUserNotFound
 		}
 		return ErrDatabaseUnavailable
@@ -92,6 +96,9 @@ func (a *Auth) LoginJWT(ctx context.Context, tokenString string) (*JWTClaims, er
 
 /* RegisterUser creates a new user with the given username and password. */
 func (a *Auth) RegisterUser(ctx context.Context, username, password string) error {
+	if username == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
@@ -119,6 +126,9 @@ func (a *Auth) RegisterUser(ctx context.Context, username, password string) erro
 
 /* ChangePass changes a user's password to a new one. */
 func (a *Auth) ChangePass(ctx context.Context, username, newPassword string) error {
+	if username == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
@@ -151,6 +161,9 @@ func (a *Auth) ChangePass(ctx context.Context, username, newPassword string) err
 
 /* DeleteUser completely removes a user and their associated data from the system. */
 func (a *Auth) DeleteUser(ctx context.Context, username string) error {
+	if username == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
@@ -166,17 +179,16 @@ func (a *Auth) DeleteUser(ctx context.Context, username string) error {
 	return nil
 }
 
-/* UserExists checks if a user with the given username exists in the system. */
-func (a *Auth) UserExists(ctx context.Context, userEmail string) (bool, error) {
+/* UserExists checks if a user with the given user ID exists in the system. */
+func (a *Auth) UserExists(ctx context.Context, userID string) (bool, error) {
+	if userID == "" {
+		return false, ErrEmptyInput
+	}
 	if a.storage == nil {
 		return false, ErrDatabaseUnavailable
 	}
 
-	if _, err := mail.ParseAddress(userEmail); err != nil {
-		return false, ErrInvalidEmail
-	}
-
-	exists, err := a.storage.UserExists(ctx, userEmail)
+	exists, err := a.storage.UserExists(ctx, userID)
 	if err != nil {
 		return false, fmt.Errorf("%w: database error while checking user existence: %v", ErrDatabaseUnavailable, err)
 	}
