@@ -103,17 +103,22 @@ func (a *Auth) GenerateRefreshToken(ctx context.Context, userID string) (string,
 	/* Expiry is kept in UTC so it never depends on the host's time zone */
 	expiresAt := time.Now().UTC().Add(a.refreshTokenExpiry)
 
+	startedAt := strconv.FormatInt(time.Now().UnixNano(), 10)
 	err := a.storage.InsertRefreshToken(ctx, token, userID, expiresAt)
 	if err != nil {
 		return "", fmt.Errorf("%w: failed to store refresh token: %v", ErrDatabaseUnavailable, err)
 	}
 
 	if a.redisClient != nil {
-		pipe := a.redisClient.Pipeline()
-		pipe.Set(ctx, "refresh:"+token, userID, a.refreshTokenExpiry)
-		pipe.SAdd(ctx, "user_tokens:"+userID, token)
-		pipe.Expire(ctx, "user_tokens:"+userID, a.refreshTokenExpiry)
-		_, _ = pipe.Exec(ctx)
+		ttlMs := a.refreshTokenExpiry.Milliseconds()
+		if _, err := cacheRefreshTokenScript.Run(
+			ctx,
+			a.redisClient,
+			[]string{"revoked_refresh:" + token, "refresh:" + token, "user_tokens:" + userID, "user_revoked_at:" + userID},
+			userID, ttlMs, token, ttlMs, startedAt,
+		).Result(); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+		}
 	}
 
 	return token, nil
