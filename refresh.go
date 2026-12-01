@@ -78,11 +78,15 @@ func (a *Auth) GenerateRefreshToken(ctx context.Context, userID string) (string,
 	}
 
 	if a.redisClient != nil {
-		pipe := a.redisClient.Pipeline()
-		pipe.Set(ctx, "refresh:"+token, userID, a.refreshTokenExpiry)
-		pipe.SAdd(ctx, "user_tokens:"+userID, token)
-		pipe.Expire(ctx, "user_tokens:"+userID, a.refreshTokenExpiry)
-		_, _ = pipe.Exec(ctx)
+		ttlMs := a.refreshTokenExpiry.Milliseconds()
+		if _, err := cacheRefreshTokenScript.Run(
+			ctx,
+			a.redisClient,
+			[]string{"revoked_refresh:" + token, "refresh:" + token, "user_tokens:" + userID},
+			userID, ttlMs, token, ttlMs,
+		).Result(); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+		}
 	}
 
 	return token, nil
