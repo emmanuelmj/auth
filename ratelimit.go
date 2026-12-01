@@ -94,6 +94,10 @@ func (rl *RateLimiter) Allow(ctx context.Context, key string) error {
 Remaining returns how many requests the key has left in the current window.
 */
 func (rl *RateLimiter) Remaining(ctx context.Context, key string) (int, error) {
+	if key == "" {
+		return 0, ErrEmptyInput
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -120,6 +124,10 @@ Reset clears the rate limit state for a specific key.
 Useful when a user successfully authenticates and you want to clear failed-attempt counters.
 */
 func (rl *RateLimiter) Reset(ctx context.Context, key string) error {
+	if key == "" {
+		return ErrEmptyInput
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	delete(rl.buckets, key)
@@ -179,32 +187,50 @@ func (rl *RateLimiter) cleanPass() {
 	}
 }
 
+var rateLimitLuaScript = redis.NewScript(`
+local window = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
+local member = ARGV[4]
+local clearBefore = now - window
+
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, clearBefore)
+local count = redis.call('ZCARD', KEYS[1])
+
+if count >= limit then
+    return 0
+end
+
+redis.call('ZADD', KEYS[1], now, member)
+redis.call('PEXPIRE', KEYS[1], window)
+return 1
+`)
+
 /*
 RedisRateLimiter implements a Redis-backed sliding-window rate limiter.
-It relies on a pre-loaded Lua script managed by the Auth instance.
+It relies on a Lua script executed via redis.NewScript so go-redis
+transparently reloads the script on NOSCRIPT errors.
 */
 type RedisRateLimiter struct {
-	client    *redis.Client
-	config    RateLimiterConfig
-	scriptSHA string
+	client *redis.Client
+	config RateLimiterConfig
 }
 
 /*
 NewRedisRateLimiter creates and returns a new RedisRateLimiter.
-It requires an initialized Auth instance to use its Redis client and script SHA.
+It requires an initialized Auth instance to use its Redis client.
 */
 func (a *Auth) NewRedisRateLimiter(cfg RateLimiterConfig) (*RedisRateLimiter, error) {
-	if cfg.MaxRequests <= 0 || cfg.Window <= 0 {
+	if cfg.MaxRequests <= 0 || cfg.Window < time.Millisecond {
 		return nil, ErrInvalidInput
 	}
-	if a.redisClient == nil || a.rateLimitSHA == "" {
+	if a.redisClient == nil {
 		return nil, ErrRedisUnavailable
 	}
 
 	return &RedisRateLimiter{
-		client:    a.redisClient,
-		config:    cfg,
-		scriptSHA: a.rateLimitSHA,
+		client: a.redisClient,
+		config: cfg,
 	}, nil
 }
 
@@ -229,7 +255,7 @@ func (rl *RedisRateLimiter) Allow(ctx context.Context, key string) error {
 	}
 	member := hex.EncodeToString(raw[:])
 
-	res, err := rl.client.EvalSha(ctx, rl.scriptSHA, []string{"ratelimit:" + key}, windowMs, rl.config.MaxRequests, nowMs, member).Result()
+	res, err := rateLimitLuaScript.Run(ctx, rl.client, []string{"ratelimit:" + key}, windowMs, rl.config.MaxRequests, nowMs, member).Result()
 	if err != nil {
 		/* Fail-closed policy: Redis unavailability must not open the door to brute-force attacks. */
 		/* Callers needing fail-open must explicitly catch ErrRateLimitExceeded and inspect context. */

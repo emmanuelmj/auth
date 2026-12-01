@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/GCET-Open-Source-Foundation/auth/email"
@@ -30,6 +31,7 @@ type PasswordPolicy struct {
 /* cryptographic parameters, and caching clients. It is safe for concurrent use. */
 type Auth struct {
 	storage            StorageEngine
+	argonMu            sync.RWMutex
 	argonParams        ArgonParameters
 	pepper             []byte
 	jwtSecret          []byte
@@ -42,10 +44,10 @@ type Auth struct {
 	refreshTokenLength int
 	otpEnabled         bool
 	cancel             context.CancelFunc
+	bgWG               sync.WaitGroup
 	oauthConfig        *oauth2.Config
 	redisClient        *redis.Client
 	requestGroup       singleflight.Group
-	rateLimitSHA       string
 	passwordPolicy     PasswordPolicy
 }
 
@@ -71,34 +73,12 @@ func WithRedis(client *redis.Client) Option {
 		}
 		a.redisClient = client
 
-		/* Attempt to load the rate limit script */
-		const rateLimitScript = `
-local window = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local member = ARGV[4]
-local clearBefore = now - window
-
-redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, clearBefore)
-local count = redis.call('ZCARD', KEYS[1])
-
-if count >= limit then
-    return 0
-end
-
-redis.call('ZADD', KEYS[1], now, member)
-redis.call('PEXPIRE', KEYS[1], window)
-return 1
-`
-
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		sha, err := client.ScriptLoad(ctx, rateLimitScript).Result()
-		if err != nil {
+		if err := rateLimitLuaScript.Load(ctx, client).Err(); err != nil {
 			return fmt.Errorf("failed to load redis rate limit script: %w", err)
 		}
-		a.rateLimitSHA = sha
 		return nil
 	}
 }
@@ -108,6 +88,9 @@ func WithRefreshToken(expiry time.Duration, length int) Option {
 	return func(a *Auth) error {
 		if expiry <= 0 {
 			return ErrInvalidInput
+		}
+		if length > 0 && length < 16 {
+			return fmt.Errorf("%w: refresh token length must be at least 16 bytes", ErrInvalidInput)
 		}
 		a.refreshTokenExpiry = expiry
 		if length <= 0 {
@@ -128,6 +111,9 @@ func WithOTP(length int, otpPepper []byte, expiry time.Duration) Option {
 	return func(a *Auth) error {
 		if length <= 0 {
 			length = 6
+		}
+		if length < 4 || length > 10 {
+			return fmt.Errorf("%w: otp length must be between 4 and 10", ErrInvalidInput)
 		}
 		if expiry <= 0 {
 			expiry = 5 * time.Minute
@@ -245,6 +231,9 @@ func WithPasswordPolicy(policy PasswordPolicy) Option {
 		if policy.MaxLength <= 0 {
 			policy.MaxLength = 72
 		}
+		if policy.MinLength > policy.MaxLength {
+			return fmt.Errorf("%w: min length cannot exceed max length", ErrInvalidInput)
+		}
 		a.passwordPolicy = policy
 		return nil
 	}
@@ -298,9 +287,9 @@ func New(ctx context.Context, opts ...Option) (*Auth, error) {
 		}
 	}
 
-	/* Start background OTP cleanup if storage and OTP are configured. */
-	if a.storage != nil && a.otpEnabled {
-		a.startOTPCleanup(ctx)
+	/* Start background cleanup for expired OTPs and refresh tokens if storage is configured. */
+	if a.storage != nil {
+		a.startBackgroundCleanup(ctx)
 	}
 
 	return a, nil
@@ -309,6 +298,7 @@ func New(ctx context.Context, opts ...Option) (*Auth, error) {
 /* Close cancels the internal context, closes any connections, and securely wipes secrets from memory. */
 func (a *Auth) Close() {
 	a.cancel()
+	a.bgWG.Wait()
 
 	if a.storage != nil {
 		a.storage.Close()
@@ -320,6 +310,9 @@ func (a *Auth) Close() {
 	/* Securely zero out memory for secrets */
 	for i := range a.pepper {
 		a.pepper[i] = 0
+	}
+	for i := range a.otpPepper {
+		a.otpPepper[i] = 0
 	}
 	for i := range a.jwtSecret {
 		a.jwtSecret[i] = 0

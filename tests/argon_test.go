@@ -113,3 +113,5 @@ func TestDefaultSaltParameters(t *testing.T) {
 		t.Errorf("expected no error for valid params, got: %v", err)
 	}
 }
+
+// fix: add this in the new test series: test concurrent DefaultSaltParameters and HashPassword calls under -race

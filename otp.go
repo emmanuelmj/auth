@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -56,7 +55,8 @@ SendOTP generates an OTP, saves it to the DB (upsert), and emails it.
 Usage: auth.SendOTP("user@example.com")
 */
 func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
-	if _, err := mail.ParseAddress(userEmail); err != nil {
+	addr, err := mail.ParseAddress(userEmail)
+	if err != nil {
 		return ErrInvalidEmail
 	}
 	if a.storage == nil {
@@ -85,17 +85,18 @@ func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
 	}
 
 	/* 4. Upsert into DB */
-	if err := a.storage.InsertOTP(ctx, userEmail, hashedCode, expiry); err != nil {
+	if err := a.storage.InsertOTP(ctx, addr.Address, hashedCode, expiry); err != nil {
 		return fmt.Errorf("db error saving OTP: %w", err)
 	}
 
-	/* 4. Send Email */
+	/* 5. Send Email */
 	subject := "Your Verification Code"
 	/* Format to '5 minutes' instead of '5m0s' */
 	minutes := int(a.otpExpiry.Minutes())
 	body := fmt.Sprintf("Your OTP is: %s\n\nValid for %d minutes.", code, minutes)
-	err = a.emailSender.SendEmail(ctx, userEmail, subject, body)
+	err = a.emailSender.SendEmail(ctx, addr.Address, subject, body)
 	if err != nil {
+		_, _ = a.storage.ConsumeOTP(ctx, addr.Address, hashedCode)
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 
@@ -105,17 +106,24 @@ func (a *Auth) SendOTP(ctx context.Context, userEmail string) error {
 /*
 VerifyOTP checks if the code is correct and not expired.
 If valid, it deletes the OTP to prevent reuse.
+Fix: Once the new tests are merged, we must add
+the concurrent usage tests in that.
 */
 func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error {
-	if _, err := mail.ParseAddress(userEmail); err != nil {
+	addr, err := mail.ParseAddress(userEmail)
+	if err != nil {
 		return ErrInvalidEmail
 	}
 	if a.storage == nil {
 		return ErrDatabaseUnavailable
 	}
 
-	/* Get the OTP */
-	storedHash, expiry, err := a.storage.GetOTP(ctx, userEmail)
+	inputHash, err := a.computeOTPHash(inputCode)
+	if err != nil {
+		return fmt.Errorf("error hashing the otp: %w", err)
+	}
+
+	expiry, err := a.storage.ConsumeOTP(ctx, addr.Address, inputHash)
 	if err != nil {
 		if errors.Is(err, ErrOTPNotFound) {
 			return ErrInvalidOTP
@@ -123,34 +131,26 @@ func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error
 		return fmt.Errorf("%w: %v", ErrDatabaseUnavailable, err)
 	}
 
-	/* Hash the caller-supplied code and compare in constant time to prevent timing oracles. */
-	inputHash, err := a.computeOTPHash(inputCode)
-	if err != nil {
-		return fmt.Errorf("error hashing the otp: %w", err)
-	}
-	if subtle.ConstantTimeCompare([]byte(storedHash), []byte(inputHash)) != 1 {
-		return ErrInvalidOTP
-	}
 	if time.Now().After(expiry) {
 		return ErrOTPExpired
 	}
 
-	/* Valid! Delete it. */
-	_ = a.storage.DeleteOTP(ctx, userEmail)
 	return nil
 }
 
 /*
-startOTPCleanup is an internal function that runs in the background.
-It periodically deletes expired OTPs from the database.
+startBackgroundCleanup runs in the background and periodically deletes expired
+OTPs and refresh tokens from the database.
 The cleanup cycle is fixed (5 minutes) to ensure consistent performance
-regardless of the configured OTP expiration duration.
+regardless of the configured expiration durations.
 */
-func (a *Auth) startOTPCleanup(ctx context.Context) {
+func (a *Auth) startBackgroundCleanup(ctx context.Context) {
 	/* Fixed 5-minute interval to prevent DB stress */
 	ticker := time.NewTicker(5 * time.Minute)
+	a.bgWG.Add(1)
 
 	go func() {
+		defer a.bgWG.Done()
 		/* Ensure the ticker stops when we exit to prevent leaks */
 		defer ticker.Stop()
 
@@ -160,6 +160,7 @@ func (a *Auth) startOTPCleanup(ctx context.Context) {
 				/* The Timer ticked: Do the work */
 				if a.storage != nil {
 					_ = a.storage.CleanupExpiredOTPs(ctx)
+					_ = a.CleanupExpiredRefreshTokens(ctx)
 				}
 
 			case <-ctx.Done():
@@ -172,14 +173,15 @@ func (a *Auth) startOTPCleanup(ctx context.Context) {
 }
 
 func (a *Auth) OTPExists(ctx context.Context, userEmail string) (bool, error) {
-	if _, err := mail.ParseAddress(userEmail); err != nil {
+	addr, err := mail.ParseAddress(userEmail)
+	if err != nil {
 		return false, ErrInvalidEmail
 	}
 	if a.storage == nil {
 		return false, ErrDatabaseUnavailable
 	}
 
-	_, expiry, err := a.storage.GetOTP(ctx, userEmail)
+	_, expiry, err := a.storage.GetOTP(ctx, addr.Address)
 	if err != nil {
 		if errors.Is(err, ErrOTPNotFound) {
 			return false, nil
@@ -195,6 +197,9 @@ func (a *Auth) OTPExists(ctx context.Context, userEmail string) (bool, error) {
 }
 
 func (a *Auth) ListActiveOTPs(ctx context.Context, limit, offset int) ([]string, error) {
+	if limit <= 0 || offset < 0 {
+		return nil, ErrInvalidInput
+	}
 	if a.storage == nil {
 		return nil, ErrDatabaseUnavailable
 	}

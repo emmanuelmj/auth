@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,7 +28,7 @@ func (a *Auth) GenerateToken(ctx context.Context, username string, expiryDuratio
 		return "", ErrEmptyInput
 	}
 	if len(a.jwtSecret) == 0 {
-		return "", ErrNotInitialized
+		return "", ErrJWTSecretMissing
 	}
 
 	/* Logic to use passed duration OR fallback to struct config */
@@ -68,7 +69,7 @@ function may change.
 */
 func (a *Auth) ValidateToken(ctx context.Context, tokenString string) (*JWTClaims, error) {
 	if len(a.jwtSecret) == 0 {
-		return nil, ErrNotInitialized
+		return nil, ErrJWTSecretMissing
 	}
 
 	token, err := jwt.ParseWithClaims(tokenString, &JWTClaims{}, func(token *jwt.Token) (interface{}, error) {
@@ -79,6 +80,9 @@ func (a *Auth) ValidateToken(ctx context.Context, tokenString string) (*JWTClaim
 	})
 
 	if err != nil {
+		if errors.Is(err, jwt.ErrTokenExpired) {
+			return nil, fmt.Errorf("%w: %w", ErrTokenExpired, err)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
 

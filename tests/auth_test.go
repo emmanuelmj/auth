@@ -79,3 +79,5 @@ func TestRefreshTokenEmptyInputs(t *testing.T) {
 		t.Error("expected error for empty userID")
 	}
 }
+
+// fix: add this in the new test series: test invalid OTP lengths in WithOTP, MinLength > MaxLength in WithPasswordPolicy, WithRefreshToken length < 16, ListUsers/ListActiveOTPs bounds, rune MinLength, and Close waiting for background cleanup
