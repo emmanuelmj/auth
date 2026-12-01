@@ -139,16 +139,18 @@ func (a *Auth) VerifyOTP(ctx context.Context, userEmail, inputCode string) error
 }
 
 /*
-startOTPCleanup is an internal function that runs in the background.
-It periodically deletes expired OTPs from the database.
+startBackgroundCleanup runs in the background and periodically deletes expired
+OTPs and refresh tokens from the database.
 The cleanup cycle is fixed (5 minutes) to ensure consistent performance
-regardless of the configured OTP expiration duration.
+regardless of the configured expiration durations.
 */
-func (a *Auth) startOTPCleanup(ctx context.Context) {
+func (a *Auth) startBackgroundCleanup(ctx context.Context) {
 	/* Fixed 5-minute interval to prevent DB stress */
 	ticker := time.NewTicker(5 * time.Minute)
+	a.bgWG.Add(1)
 
 	go func() {
+		defer a.bgWG.Done()
 		/* Ensure the ticker stops when we exit to prevent leaks */
 		defer ticker.Stop()
 
@@ -158,6 +160,7 @@ func (a *Auth) startOTPCleanup(ctx context.Context) {
 				/* The Timer ticked: Do the work */
 				if a.storage != nil {
 					_ = a.storage.CleanupExpiredOTPs(ctx)
+					_ = a.CleanupExpiredRefreshTokens(ctx)
 				}
 
 			case <-ctx.Done():
@@ -194,6 +197,9 @@ func (a *Auth) OTPExists(ctx context.Context, userEmail string) (bool, error) {
 }
 
 func (a *Auth) ListActiveOTPs(ctx context.Context, limit, offset int) ([]string, error) {
+	if limit <= 0 || offset < 0 {
+		return nil, ErrInvalidInput
+	}
 	if a.storage == nil {
 		return nil, ErrDatabaseUnavailable
 	}
