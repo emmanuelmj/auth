@@ -38,6 +38,12 @@ func (a *Auth) HandleGoogleCallback(ctx context.Context, code string) (string, e
 	if a.oauthConfig == nil {
 		return "", ErrOAuthNotInitialized
 	}
+	if a.storage == nil {
+		return "", ErrNotInitialized
+	}
+	if len(a.jwtSecret) == 0 {
+		return "", ErrJWTSecretMissing
+	}
 
 	token, err := a.oauthConfig.Exchange(ctx, code)
 	if err != nil {
@@ -45,7 +51,11 @@ func (a *Auth) HandleGoogleCallback(ctx context.Context, code string) (string, e
 	}
 
 	client := a.oauthConfig.Client(ctx, token)
-	resp, err := client.Get("https://www.googleapis.com/oauth2/v2/userinfo")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrOAuthProfileFetchFailed, err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrOAuthProfileFetchFailed, err)
 	}
