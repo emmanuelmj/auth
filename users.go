@@ -76,6 +76,7 @@ func (a *Auth) LoginUser(ctx context.Context, username, password string) error {
 	}
 
 	if storedHash == OAuthManagedHash {
+		_, _ = a.HashPassword(password, "dummy_salt_16_bytes!")
 		return ErrInvalidCredentials
 	}
 
