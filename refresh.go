@@ -6,8 +6,53 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
+
+var cacheRefreshTokenScript = redis.NewScript(`
+if redis.call('EXISTS', KEYS[1]) == 1 then
+	return 0
+end
+local revokedAt = tonumber(redis.call('GET', KEYS[4]) or '0')
+if revokedAt >= tonumber(ARGV[5]) then
+	return 0
+end
+redis.call('SET', KEYS[2], ARGV[1], 'PX', ARGV[2])
+redis.call('SADD', KEYS[3], ARGV[3])
+if tonumber(ARGV[4]) > 0 then
+	redis.call('PEXPIRE', KEYS[3], ARGV[4])
+end
+return 1
+`)
+
+var invalidateRefreshTokenScript = redis.NewScript(`
+redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
+redis.call('DEL', KEYS[2])
+if KEYS[3] ~= '' then
+	redis.call('SREM', KEYS[3], ARGV[2])
+end
+return 1
+`)
+
+var invalidateUserTokensScript = redis.NewScript(`
+local tokens = redis.call('SMEMBERS', KEYS[1])
+for _, t in ipairs(tokens) do
+	redis.call('SET', 'revoked_refresh:' .. t, '1', 'PX', ARGV[1])
+	redis.call('DEL', 'refresh:' .. t)
+end
+redis.call('DEL', KEYS[1])
+local cur = tonumber(redis.call('GET', KEYS[2]) or '0')
+local nextVal = tonumber(ARGV[2])
+if nextVal > cur then
+	redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[1])
+elseif cur > 0 then
+	redis.call('PEXPIRE', KEYS[2], ARGV[1])
+end
+return #tokens
+`)
 
 /*
 RefreshToken represents a stored refresh token in the database.
@@ -96,6 +141,7 @@ func (a *Auth) ValidateRefreshToken(ctx context.Context, token string) (string, 
 	ch := a.requestGroup.DoChan("validate_refresh:"+token, func() (interface{}, error) {
 		/* Use a detached context so no single caller's cancellation aborts the shared DB flight. */
 		dbCtx := context.WithoutCancel(ctx)
+		startedAt := strconv.FormatInt(time.Now().UnixNano(), 10)
 		userID, expiresAt, revoked, err := a.storage.GetRefreshToken(dbCtx, token)
 		if err != nil {
 			return "", ErrRefreshTokenInvalid
@@ -110,13 +156,14 @@ func (a *Auth) ValidateRefreshToken(ctx context.Context, token string) (string, 
 		}
 
 		if a.redisClient != nil {
-			ttl := time.Until(expiresAt)
-			if ttl > 0 {
-				pipe := a.redisClient.Pipeline()
-				pipe.Set(dbCtx, "refresh:"+token, userID, ttl)
-				pipe.SAdd(dbCtx, "user_tokens:"+userID, token)
-				pipe.Expire(dbCtx, "user_tokens:"+userID, a.refreshTokenExpiry)
-				_, _ = pipe.Exec(dbCtx)
+			ttlMs := time.Until(expiresAt).Milliseconds()
+			if ttlMs > 0 {
+				_, _ = cacheRefreshTokenScript.Run(
+					dbCtx,
+					a.redisClient,
+					[]string{"revoked_refresh:" + token, "refresh:" + token, "user_tokens:" + userID, "user_revoked_at:" + userID},
+					userID, ttlMs, token, a.refreshTokenExpiry.Milliseconds(), startedAt,
+				).Result()
 			}
 		}
 
@@ -171,7 +218,15 @@ func (a *Auth) RotateRefreshToken(ctx context.Context, oldToken string) (newToke
 	}
 
 	if a.redisClient != nil {
-		a.redisClient.Del(ctx, "refresh:"+oldToken)
+		ttlMs := a.refreshTokenExpiry.Milliseconds()
+		if _, err := invalidateRefreshTokenScript.Run(
+			ctx,
+			a.redisClient,
+			[]string{"revoked_refresh:" + oldToken, "refresh:" + oldToken, "user_tokens:" + userID},
+			ttlMs, oldToken,
+		).Result(); err != nil {
+			return "", "", fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+		}
 	}
 
 	newToken, err = a.GenerateRefreshToken(ctx, userID)
@@ -202,7 +257,39 @@ func (a *Auth) RevokeRefreshToken(ctx context.Context, token string) error {
 	}
 
 	if a.redisClient != nil {
-		a.redisClient.Del(ctx, "refresh:"+token)
+		ttlMs := a.refreshTokenExpiry.Milliseconds()
+		if _, err := invalidateRefreshTokenScript.Run(
+			ctx,
+			a.redisClient,
+			[]string{"revoked_refresh:" + token, "refresh:" + token, ""},
+			ttlMs, token,
+		).Result(); err != nil {
+			return fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+		}
+	}
+
+	return nil
+}
+
+/*
+invalidateUserRefreshTokensCache removes all cached refresh tokens for userID
+and records short-lived revocation markers so in-flight validations cannot
+repopulate deleted or revoked entries.
+*/
+func (a *Auth) invalidateUserRefreshTokensCache(ctx context.Context, userID string) error {
+	if a.redisClient == nil {
+		return nil
+	}
+
+	ttlMs := a.refreshTokenExpiry.Milliseconds()
+	revokedAt := strconv.FormatInt(time.Now().UnixNano(), 10)
+	if _, err := invalidateUserTokensScript.Run(
+		ctx,
+		a.redisClient,
+		[]string{"user_tokens:" + userID, "user_revoked_at:" + userID},
+		ttlMs, revokedAt,
+	).Result(); err != nil {
+		return fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
 	}
 
 	return nil
@@ -226,18 +313,8 @@ func (a *Auth) RevokeAllUserRefreshTokens(ctx context.Context, userID string) er
 	}
 
 	/* Only invalidate the cache after a successful DB write. */
-	if a.redisClient != nil {
-		tokens, err := a.redisClient.SMembers(ctx, "user_tokens:"+userID).Result()
-		if err == nil && len(tokens) > 0 {
-			keys := make([]string, len(tokens))
-			for i, t := range tokens {
-				keys[i] = "refresh:" + t
-			}
-			pipe := a.redisClient.Pipeline()
-			pipe.Del(ctx, keys...)
-			pipe.Del(ctx, "user_tokens:"+userID)
-			_, _ = pipe.Exec(ctx)
-		}
+	if err := a.invalidateUserRefreshTokensCache(ctx, userID); err != nil {
+		return err
 	}
 
 	return nil
