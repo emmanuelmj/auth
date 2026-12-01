@@ -45,7 +45,6 @@ type Auth struct {
 	oauthConfig        *oauth2.Config
 	redisClient        *redis.Client
 	requestGroup       singleflight.Group
-	rateLimitSHA       string
 	passwordPolicy     PasswordPolicy
 }
 
@@ -71,34 +70,12 @@ func WithRedis(client *redis.Client) Option {
 		}
 		a.redisClient = client
 
-		/* Attempt to load the rate limit script */
-		const rateLimitScript = `
-local window = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local member = ARGV[4]
-local clearBefore = now - window
-
-redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, clearBefore)
-local count = redis.call('ZCARD', KEYS[1])
-
-if count >= limit then
-    return 0
-end
-
-redis.call('ZADD', KEYS[1], now, member)
-redis.call('PEXPIRE', KEYS[1], window)
-return 1
-`
-
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		sha, err := client.ScriptLoad(ctx, rateLimitScript).Result()
-		if err != nil {
+		if err := rateLimitLuaScript.Load(ctx, client).Err(); err != nil {
 			return fmt.Errorf("failed to load redis rate limit script: %w", err)
 		}
-		a.rateLimitSHA = sha
 		return nil
 	}
 }
