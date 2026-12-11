@@ -44,6 +44,7 @@ type StorageEngine interface {
 	/* OTP */
 	InsertOTP(ctx context.Context, email, code string, expiresAt time.Time) error
 	GetOTP(ctx context.Context, email string) (code string, expiresAt time.Time, err error)
+	ConsumeOTP(ctx context.Context, email, code string) (expiresAt time.Time, err error)
 	DeleteOTP(ctx context.Context, email string) error
 	ListActiveOTPs(ctx context.Context, limit, offset int) ([]string, error)
 	CleanupExpiredOTPs(ctx context.Context) error
@@ -51,6 +52,7 @@ type StorageEngine interface {
 	/* Refresh Tokens */
 	InsertRefreshToken(ctx context.Context, token, userID string, expiresAt time.Time) error
 	GetRefreshToken(ctx context.Context, token string) (userID string, expiresAt time.Time, revoked bool, err error)
+	ConsumeRefreshToken(ctx context.Context, token string) (userID string, err error)
 	RevokeRefreshToken(ctx context.Context, token string) error
 	RevokeAllUserRefreshTokens(ctx context.Context, userID string) error
 	CleanupExpiredRefreshTokens(ctx context.Context) error
@@ -217,7 +219,7 @@ func (p *PostgresStorage) GetUserHashAndSalt(ctx context.Context, username strin
 
 /* ListUsers retrieves a list of users. */
 func (p *PostgresStorage) ListUsers(ctx context.Context, limit, offset int) ([]User, error) {
-	rows, err := p.pool.Query(ctx, "SELECT user_id FROM users LIMIT $1 OFFSET $2", limit, offset)
+	rows, err := p.pool.Query(ctx, "SELECT user_id FROM users ORDER BY user_id LIMIT $1 OFFSET $2", limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -311,6 +313,23 @@ func (p *PostgresStorage) GetOTP(ctx context.Context, email string) (string, tim
 	return code, expiresAt.UTC(), nil
 }
 
+/* ConsumeOTP atomically verifies and deletes a matching OTP row. */
+func (p *PostgresStorage) ConsumeOTP(ctx context.Context, email, code string) (time.Time, error) {
+	var expiresAt time.Time
+	err := p.pool.QueryRow(
+		ctx,
+		"DELETE FROM otps WHERE email = $1 AND code = $2 RETURNING expires_at",
+		email, code,
+	).Scan(&expiresAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, ErrOTPNotFound
+		}
+		return time.Time{}, err
+	}
+	return expiresAt.UTC(), nil
+}
+
 /* DeleteOTP deletes an OTP. */
 func (p *PostgresStorage) DeleteOTP(ctx context.Context, email string) error {
 	_, err := p.pool.Exec(ctx, "DELETE FROM otps WHERE email = $1", email)
@@ -319,7 +338,7 @@ func (p *PostgresStorage) DeleteOTP(ctx context.Context, email string) error {
 
 /* ListActiveOTPs returns a list of unexpired OTPs. */
 func (p *PostgresStorage) ListActiveOTPs(ctx context.Context, limit, offset int) ([]string, error) {
-	rows, err := p.pool.Query(ctx, "SELECT email FROM otps WHERE expires_at > NOW() LIMIT $1 OFFSET $2", limit, offset)
+	rows, err := p.pool.Query(ctx, "SELECT email FROM otps WHERE expires_at > NOW() ORDER BY email LIMIT $1 OFFSET $2", limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +375,30 @@ func (p *PostgresStorage) GetRefreshToken(ctx context.Context, token string) (st
 	var expiresAt time.Time
 	var revoked bool
 	err := p.pool.QueryRow(ctx, "SELECT user_id, expires_at, revoked FROM refresh_tokens WHERE token = $1", token).Scan(&userID, &expiresAt, &revoked)
-	return userID, expiresAt.UTC(), revoked, err
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", time.Time{}, false, ErrRefreshTokenInvalid
+		}
+		return "", time.Time{}, false, err
+	}
+	return userID, expiresAt.UTC(), revoked, nil
+}
+
+/* ConsumeRefreshToken atomically revokes a valid, unexpired refresh token and returns its userID. */
+func (p *PostgresStorage) ConsumeRefreshToken(ctx context.Context, token string) (string, error) {
+	var userID string
+	err := p.pool.QueryRow(
+		ctx,
+		"UPDATE refresh_tokens SET revoked = true WHERE token = $1 AND revoked = false AND expires_at > NOW() RETURNING user_id",
+		token,
+	).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrRefreshTokenInvalid
+		}
+		return "", err
+	}
+	return userID, nil
 }
 
 /* RevokeRefreshToken revokes a refresh token. */

@@ -900,3 +900,6 @@ func TestIntegrationFullAuthFlow(t *testing.T) {
 		t.Errorf("final refresh token should be valid: %v", err)
 	}
 }
+
+// fix: add this in the new test series: test non-email UserExists, empty identifier rejection, and deterministic pagination
+// fix: add this in the new test series: verify LoginUser on OAuth-managed accounts runs dummy Argon2 hashing and returns ErrInvalidCredentials
