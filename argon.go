@@ -46,10 +46,12 @@ func (a *Auth) DefaultSaltParameters(time uint32, memory uint32, threads uint8, 
 		return fmt.Errorf("%w: key length too small: must be at least 16 bytes", ErrInvalidInput)
 	}
 
+	a.argonMu.Lock()
 	a.argonParams.Time = time
 	a.argonParams.Memory = memory
 	a.argonParams.Threads = threads
 	a.argonParams.KeyLen = keyLen
+	a.argonMu.Unlock()
 
 	return nil
 }
@@ -71,7 +73,11 @@ func (a *Auth) HashPassword(password, salt string) (string, error) {
 		return "", fmt.Errorf("%w: salt too short (%d bytes, minimum 16)", ErrInvalidInput, len(saltBytes))
 	}
 
-	hash := argon2.IDKey(passwordBytes, saltBytes, a.argonParams.Time, a.argonParams.Memory, a.argonParams.Threads, a.argonParams.KeyLen)
+	a.argonMu.RLock()
+	params := a.argonParams
+	a.argonMu.RUnlock()
+
+	hash := argon2.IDKey(passwordBytes, saltBytes, params.Time, params.Memory, params.Threads, params.KeyLen)
 
 	return hex.EncodeToString(hash), nil
 }

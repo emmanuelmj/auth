@@ -217,3 +217,5 @@ func FuzzValidateToken(f *testing.F) {
 		_, _ = a.ValidateToken(context.Background(), token)
 	})
 }
+
+// fix: add this in the new test series: verify errors.Is(err, auth.ErrTokenExpired) and errors.Is(err, auth.ErrJWTSecretMissing)

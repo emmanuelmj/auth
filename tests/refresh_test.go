@@ -116,3 +116,7 @@ func TestRevokeAllUserRefreshTokensWithRedis(t *testing.T) {
 		t.Errorf("expected other user's token to remain valid, got err: %v", err)
 	}
 }
+
+// fix: add this in the new test series: test deleting a user with Redis enabled immediately invalidates their cached refresh tokens
+// fix: add this in the new test series: verify GenerateRefreshToken respects revoked_refresh markers and propagates Redis errors
+// fix: add this in the new test series: verify atomic Lua token invalidation and user-wide revocation barrier prevent stale cache fills

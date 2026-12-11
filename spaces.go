@@ -4,6 +4,9 @@ import "context"
 
 /* CreateSpace initializes a new organizational space with a specific authority level. */
 func (a *Auth) CreateSpace(ctx context.Context, name string, authority int) error {
+	if name == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}
@@ -17,6 +20,9 @@ func (a *Auth) CreateSpace(ctx context.Context, name string, authority int) erro
 
 /* DeleteSpace removes an existing organizational space and all its associated data. */
 func (a *Auth) DeleteSpace(ctx context.Context, name string) error {
+	if name == "" {
+		return ErrEmptyInput
+	}
 	if a.storage == nil {
 		return ErrNotInitialized
 	}

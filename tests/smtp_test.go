@@ -79,24 +79,29 @@ func runMockSMTP(t *testing.T, binary, inputPath, outputPath string, timeout tim
 	return string(stderr), err
 }
 
+type noopEmailSender struct{}
+
+func (noopEmailSender) SendEmail(context.Context, string, string, string) error {
+	return nil
+}
+
 func TestSMTPMockOTPDelivery(t *testing.T) {
 	skipIfShort(t)
 	binary := findMockBinary(t)
 	a := setupTestAuth(t,
 		auth.WithOTP(6, []byte("0123456789abcdef0123456789abcdef"), 5*time.Minute),
-		auth.WithSMTP("127.0.0.1", "2525", "noreply@auth.test", "dummy_pass"),
+		auth.WithEmailSender(noopEmailSender{}),
 	)
 	db := getTestDBPool(t, context.Background())
 
 	userEmail := "smtptest@example.com"
 
-	err := a.SendOTP(context.Background(), userEmail)
-	if err != nil && !strings.Contains(err.Error(), "failed to send email") {
+	if err := a.SendOTP(context.Background(), userEmail); err != nil {
 		t.Fatalf("unexpected SendOTP failure: %v", err)
 	}
 
 	var otp string
-	err = db.QueryRow(context.Background(), "SELECT code FROM otps WHERE email = $1", userEmail).Scan(&otp)
+	err := db.QueryRow(context.Background(), "SELECT code FROM otps WHERE email = $1", userEmail).Scan(&otp)
 	if err != nil {
 		t.Fatalf("failed to retrieve generated OTP: %v", err)
 	}
@@ -269,7 +274,7 @@ func TestSMTPMockFullOTPFlow(t *testing.T) {
 	binary := findMockBinary(t)
 	a := setupTestAuth(t,
 		auth.WithOTP(6, []byte("0123456789abcdef0123456789abcdef"), 5*time.Minute),
-		auth.WithSMTP("127.0.0.1", "2525", "noreply@auth.test", "dummy_pass"),
+		auth.WithEmailSender(noopEmailSender{}),
 	)
 	db := getTestDBPool(t, context.Background())
 
@@ -277,13 +282,12 @@ func TestSMTPMockFullOTPFlow(t *testing.T) {
 
 	_ = a.RegisterUser(context.Background(), userEmail, "TestP@ssword1!")
 
-	err := a.SendOTP(context.Background(), userEmail)
-	if err != nil && !strings.Contains(err.Error(), "failed to send email") {
+	if err := a.SendOTP(context.Background(), userEmail); err != nil {
 		t.Fatalf("unexpected error from SendOTP: %v", err)
 	}
 
 	var otp string
-	err = db.QueryRow(context.Background(), "SELECT code FROM otps WHERE email = $1", userEmail).Scan(&otp)
+	err := db.QueryRow(context.Background(), "SELECT code FROM otps WHERE email = $1", userEmail).Scan(&otp)
 	if err != nil {
 		t.Fatalf("failed to fetch generated OTP: %v", err)
 	}
@@ -315,3 +319,6 @@ func TestSMTPMockFullOTPFlow(t *testing.T) {
 		t.Fatal("OTP hash from DB is empty — SendOTP did not persist")
 	}
 }
+
+// fix: add this in the new test series: test CRLF rejection in email.Send and DB cleanup when SendEmail fails
+// fix: add this in the new test series: verify failed SendEmail only deletes the matching OTP hash via ConsumeOTP and leaves a newer concurrent OTP intact
