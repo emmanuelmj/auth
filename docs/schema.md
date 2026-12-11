@@ -25,31 +25,16 @@ has no single way to reject something that is being inserted in the database, ba
 
 The second row however, stores password which is hashed by argon2. We choose argon2 because it is tried and tested and has the best outcome so far.
 
-The users table stores only the essential account information.
-For email-based registration, email ownership must be verified
-before the user account is created.
+The password_hash column contains the Argon2-hashed version of a user's password, while the salt column contains the relevant salt.
 
 ```
 CREATE TABLE users (
         user_id TEXT PRIMARY KEY,
         password_hash TEXT NOT NULL,
-        salt TEXT NOT NULL,
-        email_verified BOOLEAN NOT NULL DEFAULT false
+        salt TEXT NOT NULL
 );
 ```
-### Pending Email Registrations
 
-The pending_email_registrations table stores registration
-details until the user's email address has been verified.
-```
-CREATE TABLE pending_email_registrations (
-        user_id TEXT PRIMARY KEY,
-        password_hash TEXT NOT NULL,
-        salt TEXT NOT NULL,
-        otp_hash TEXT NOT NULL,
-        expires_at TIMESTAMPTZ NOT NULL
-);
-```
 Once the users are here there are few more things we should handle.
 Roles and permissions are the two things we should handle now.
 
@@ -57,7 +42,7 @@ roles table is something which has all the roles. Now this table only needs a un
 
 ```
 CREATE TABLE roles (
-        role TEXT PRIMARY KEY,
+        role TEXT PRIMARY KEY
 );
 ```
 
